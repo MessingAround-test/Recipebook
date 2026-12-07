@@ -16,6 +16,8 @@ import { parseRemixSourceRef } from '../lib/recipeRemix'
 import { renderStepText, isLongStep, findIngredientSpans, PILL_MAX } from '../components/stepText'
 import IngredientPopover from '../components/IngredientPopover'
 import PillRow from '../components/PillRow'
+import { FolderPicker } from '../components/recipes/FolderPicker'
+import { folderPathLabel } from '../lib/recipeFolders'
 
 interface Instruction {
     Text: string
@@ -288,7 +290,7 @@ export default function CreateRecipe() {
     const [recipeServings, setRecipeServings] = useState<number | string>("")
     // Folder is a lightweight organizing tag; '' = unfiled (no folder).
     const [recipeFolderId, setRecipeFolderId] = useState<string>("")
-    const [folders, setFolders] = useState<Array<{ _id: string; name: string }>>([])
+    const [folders, setFolders] = useState<Array<{ _id: string; name: string; parentId?: string | null }>>([])
     // Where the dish is from. lat/lng are filled by the geocoder (auto-fill /
     // bulk tools); editing the place text clears them so the pin is re-resolved.
     const [recipeLocation, setRecipeLocation] = useState<{ country: string; region: string; city: string; lat?: number; lng?: number; regionSearchFailed?: boolean }>({ country: '', region: '', city: '' })
@@ -1357,7 +1359,7 @@ export default function CreateRecipe() {
         servingCount > 0 ? `${servingCount} serving${servingCount === 1 ? '' : 's'}` : '',
         ...recipeMealTypes,
         recipeCarbType,
-        folders.find(f => f._id === recipeFolderId)?.name || '',
+        folderPathLabel(folders, recipeFolderId) || '',
         [recipeLocation.city || recipeLocation.region, recipeLocation.country].filter(Boolean).join(', ')
     ].filter(Boolean)
 
@@ -1446,16 +1448,12 @@ export default function CreateRecipe() {
                                     </div>
                                     <div className="mt-4 space-y-2">
                                         <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Save into folder</label>
-                                        <select
+                                        <FolderPicker
+                                            folders={folders}
                                             value={recipeFolderId}
-                                            onChange={(e) => setRecipeFolderId(e.target.value)}
-                                            className="input-modern"
-                                        >
-                                            <option value="">No folder</option>
-                                            {folders.map(f => (
-                                                <option key={f._id} value={f._id}>{f.name}</option>
-                                            ))}
-                                        </select>
+                                            onChange={setRecipeFolderId}
+                                            rootLabel="No folder"
+                                        />
                                     </div>
                                 </div>
 
@@ -1612,16 +1610,12 @@ export default function CreateRecipe() {
                                 <p className="text-xs text-muted-foreground mt-3 mb-6">You can rename it any time.</p>
                                 <div className="space-y-2 mb-5 max-w-sm">
                                     <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Save into folder</label>
-                                    <select
+                                    <FolderPicker
+                                        folders={folders}
                                         value={recipeFolderId}
-                                        onChange={(e) => setRecipeFolderId(e.target.value)}
-                                        className="input-modern"
-                                    >
-                                        <option value="">No folder</option>
-                                        {folders.map(f => (
-                                            <option key={f._id} value={f._id}>{f.name}</option>
-                                        ))}
-                                    </select>
+                                        onChange={setRecipeFolderId}
+                                        rootLabel="No folder"
+                                    />
                                 </div>
                                 <button type="submit" disabled={!recipeName.trim()} className={primaryBtnClass}>
                                     <Pencil size={16} /> Start building
@@ -1875,12 +1869,12 @@ export default function CreateRecipe() {
                                 {isEditMode && (
                                     <div className="space-y-2">
                                         <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Folder</label>
-                                        <select value={recipeFolderId} onChange={(e) => setRecipeFolderId(e.target.value)} className="input-modern">
-                                            <option value="">No folder</option>
-                                            {folders.map(f => (
-                                                <option key={f._id} value={f._id}>{f.name}</option>
-                                            ))}
-                                        </select>
+                                        <FolderPicker
+                                            folders={folders}
+                                            value={recipeFolderId}
+                                            onChange={setRecipeFolderId}
+                                            rootLabel="No folder"
+                                        />
                                     </div>
                                 )}
                                 <div className="space-y-2 sm:col-span-2 lg:col-span-3">

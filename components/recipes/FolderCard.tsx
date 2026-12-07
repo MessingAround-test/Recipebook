@@ -1,9 +1,10 @@
-import { Folder as FolderIcon, Trash2 } from 'lucide-react'
+import { Check, Folder as FolderIcon, Trash2 } from 'lucide-react'
 import { getColorForName } from '../../lib/colors'
 
 export interface RecipeFolder {
     _id: string
     name: string
+    parentId?: string | null
 }
 
 export interface FolderPreview {
@@ -18,8 +19,12 @@ interface FolderCardProps {
     active?: boolean
     /** Bulk-delete mode: show a delete control on the folder. */
     deleteMode?: boolean
+    /** Move mode: clicking toggles selection instead of opening. */
+    selectable?: boolean
+    selected?: boolean
     onSelect: () => void
     onDelete?: () => void
+    onToggleSelected?: () => void
 }
 
 // Records stacked facing the viewer: the front one shows most of itself, the
@@ -59,15 +64,26 @@ function RecipeStack({ previews }: { previews: FolderPreview[] }) {
 }
 
 // Same footprint as a recipe ImageCard, but drawn as a stack of its recipes.
-export function FolderCard({ name, count, previews, active, deleteMode, onSelect, onDelete }: FolderCardProps) {
+export function FolderCard({ name, count, previews, active, deleteMode, selectable, selected, onSelect, onDelete, onToggleSelected }: FolderCardProps) {
     return (
         <div
             role="button"
             tabIndex={0}
-            onClick={onSelect}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect() } }}
+            onClick={() => {
+                if (selectable && onToggleSelected) {
+                    onToggleSelected()
+                    return
+                }
+                onSelect()
+            }}
+            onKeyDown={(e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return
+                e.preventDefault()
+                if (selectable && onToggleSelected) onToggleSelected()
+                else onSelect()
+            }}
             title={active ? 'Tap again to show all recipes' : name}
-            className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl bg-secondary/30 backdrop-blur-md transition-all duration-300 hover:bg-secondary/40 hover:shadow-2xl hover:shadow-accent/5 ${active ? 'ring-2 ring-terracotta ring-offset-2 ring-offset-background' : ''}`}
+            className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl bg-secondary/30 backdrop-blur-md transition-all duration-300 hover:bg-secondary/40 hover:shadow-2xl hover:shadow-accent/5 ${active ? 'ring-2 ring-terracotta ring-offset-2 ring-offset-background' : ''} ${selected ? 'ring-2 ring-terracotta ring-offset-2 ring-offset-background' : ''}`}
             style={{ height: '11rem' }}
         >
             {/* Warm folder wash */}
@@ -75,13 +91,23 @@ export function FolderCard({ name, count, previews, active, deleteMode, onSelect
 
             <RecipeStack previews={previews} />
 
+            {/* Selection mode shade + check */}
+            {selectable && (
+                <>
+                    <div className={`pointer-events-none absolute inset-0 z-30 transition-colors ${selected ? 'bg-terracotta/20' : 'bg-black/0 group-hover:bg-black/10'}`} />
+                    <div className={`absolute left-2 top-2 z-30 flex h-6 w-6 items-center justify-center rounded-full border-2 shadow-lg transition-colors ${selected ? 'border-terracotta bg-terracotta text-primary-foreground' : 'border-white/80 bg-black/40 text-transparent'}`}>
+                        <Check size={13} strokeWidth={3} />
+                    </div>
+                </>
+            )}
+
             {/* Delete — only offered through Bulk → Delete */}
             {deleteMode && onDelete && (
                 <button
                     type="button"
                     onClick={(e) => {
                         e.stopPropagation()
-                        if (confirm(`Delete the “${name}” folder?\n\nIts recipes are kept and moved back to All Recipes.`)) onDelete()
+                        if (confirm(`Delete the “${name}” folder?\n\nIts recipes and subfolders move to its parent (or the top level).`)) onDelete()
                     }}
                     className="absolute right-2 top-2 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-berry text-primary-foreground shadow-lg transition-colors hover:bg-berry/85"
                     title="Delete folder"
@@ -94,7 +120,9 @@ export function FolderCard({ name, count, previews, active, deleteMode, onSelect
             {/* Bottom info strip, matching ImageCard */}
             <div className="absolute bottom-0 left-0 right-0 z-20 bg-gradient-to-t from-black/95 via-black/85 to-black/70 backdrop-blur-md">
                 <div className="flex flex-col gap-1 p-3">
-                    <h3 className="line-clamp-2 text-sm font-bold leading-tight tracking-tight text-white">{name}</h3>
+                    <h3 className="line-clamp-2 text-sm font-bold leading-tight tracking-tight text-white">
+                        {name}
+                    </h3>
                     <span className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-widest text-white/70">
                         <FolderIcon size={10} />
                         {count} recipe{count === 1 ? '' : 's'}

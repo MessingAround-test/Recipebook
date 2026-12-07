@@ -40,16 +40,28 @@ export default async function handler(req, res) {
         }
 
         if (req.method === 'DELETE') {
-            // Never delete the recipes inside — just drop their folder tag so
-            // they fall back to "unfiled" under All Recipes.
-            const result = await Recipe.updateMany(
-                { folderId: folder._id },
-                { $unset: { folderId: '' } }
+            // Nothing is ever deleted — directly-filed recipes and child folders
+            // are both promoted one level (to this folder's parent, or to the
+            // top level when it had none). Grandchildren keep their parents.
+            const parentId = folder.parentId ?? null
+
+            const recipeUpdate = parentId
+                ? await Recipe.updateMany({ folderId: folder._id }, { $set: { folderId: parentId } })
+                : await Recipe.updateMany({ folderId: folder._id }, { $unset: { folderId: '' } })
+
+            const childUpdate = await RecipeFolder.updateMany(
+                { parentId: folder._id },
+                { $set: { parentId } }
             )
+
             await RecipeFolder.deleteOne({ _id: folder._id, owner_email: user.email })
             return res.status(200).json({
                 success: true,
-                data: { retainedRecipes: result.modifiedCount ?? 0 }
+                data: {
+                    parentId: parentId ? String(parentId) : null,
+                    retainedRecipes: recipeUpdate.modifiedCount ?? 0,
+                    promotedFolders: childUpdate.modifiedCount ?? 0
+                }
             })
         }
 

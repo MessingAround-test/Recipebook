@@ -6,9 +6,15 @@ import mongoose from 'mongoose'
 const RecipeFolderSchema = new mongoose.Schema(
     {
         name: { type: String, required: true, trim: true },
-        owner_email: { type: String, required: true, index: true }
+        owner_email: { type: String, required: true, index: true },
+        // Nested folders: null/missing = top level. Max depth is enforced in
+        // the API (5 levels, top-level counts as level 1).
+        parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'RecipeFolder', default: null, index: true }
     },
     { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } }
 )
 
-export default mongoose.models.RecipeFolder || mongoose.model('RecipeFolder', RecipeFolderSchema)
+// Re-register the model on every load so a long-running dev server picks up
+// schema additions (e.g. `parentId`) instead of reusing a cached older schema.
+delete mongoose.models.RecipeFolder
+export default mongoose.model('RecipeFolder', RecipeFolderSchema)

@@ -1,19 +1,46 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { X, Loader2, FolderPlus } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
+import { FolderPicker } from './FolderPicker'
+import { canCreateChild, folderPathLabel } from '../../lib/recipeFolders'
+import type { FolderLike } from '../../lib/recipeFolders'
 
 interface FolderModalProps {
     isOpen: boolean
     onClose: () => void
-    onCreated: (folder: { _id: string; name: string }) => void
+    onCreated: (folder: { _id: string; name: string; parentId?: string | null }) => void
+    folders: FolderLike[]
+    /** Pre-selected parent (e.g. the folder currently open). */
+    defaultParentId?: string | null
 }
 
-export function FolderModal({ isOpen, onClose, onCreated }: FolderModalProps) {
+export function FolderModal({ isOpen, onClose, onCreated, folders, defaultParentId }: FolderModalProps) {
     const [name, setName] = useState('')
+    const [parentId, setParentId] = useState('')
     const [saving, setSaving] = useState(false)
 
+    useEffect(() => {
+        if (!isOpen) return
+        setName('')
+        // Seed from the open folder, but fall back to top level if it can't
+        // take children (already at the 5-level cap).
+        const canNest = defaultParentId && canCreateChild(folders, String(defaultParentId))
+        setParentId(canNest ? String(defaultParentId) : '')
+    }, [isOpen, defaultParentId, folders])
+
+    // Only folders that can still accept a child (depth < 5).
+    const allowedParents = useMemo(() => {
+        const set = new Set<string>()
+        for (const folder of folders || []) {
+            if (canCreateChild(folders, String(folder._id))) set.add(String(folder._id))
+        }
+        return set
+    }, [folders])
+
     if (!isOpen) return null
+
+    const parentLabel = parentId ? folderPathLabel(folders, parentId) : ''
 
     const submit = async () => {
         const trimmed = name.trim()
@@ -26,7 +53,7 @@ export function FolderModal({ isOpen, onClose, onCreated }: FolderModalProps) {
                     'Content-Type': 'application/json',
                     'edgetoken': localStorage.getItem('Token') || ''
                 },
-                body: JSON.stringify({ name: trimmed })
+                body: JSON.stringify({ name: trimmed, parentId: parentId || null })
             })
             const data = await res.json()
             if (data.success && data.data) {
@@ -62,7 +89,21 @@ export function FolderModal({ isOpen, onClose, onCreated }: FolderModalProps) {
                     </button>
                 </div>
 
-                <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1 mb-1.5">Folder name</label>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1 mb-1.5">Place inside</label>
+                <FolderPicker
+                    folders={folders}
+                    value={parentId}
+                    onChange={setParentId}
+                    rootLabel="Top level"
+                    allowedIds={allowedParents}
+                    allowRoot
+                />
+
+                <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1 mt-4 mb-1.5">Folder name</label>
+                <div className="mb-1.5 flex min-h-[1.25rem] items-center gap-1 truncate text-sm">
+                    <span className="shrink-0 text-terracotta">{parentLabel || 'Top level'} /</span>
+                    <span className="truncate font-bold text-foreground">{name.trim() || 'New folder'}</span>
+                </div>
                 <Input
                     autoFocus
                     value={name}

@@ -1,5 +1,5 @@
 import Head from 'next/head'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, Fragment } from 'react'
 import Router, { useRouter } from 'next/router'
 import { Layout } from '../../components/Layout'
 import ImageCard, { Recipe } from '../../components/ImageCard'
@@ -20,13 +20,21 @@ import {
     Globe2,
     FolderInput,
     FolderPlus,
-    ArrowLeft
+    ArrowLeft,
+    ChevronRight
 } from 'lucide-react'
 import { FilterSheet } from '../../components/recipes/FilterSheet'
 import { FolderCard } from '../../components/recipes/FolderCard'
 import type { RecipeFolder, FolderPreview } from '../../components/recipes/FolderCard'
 import { FolderModal } from '../../components/recipes/FolderModal'
-import { recipesForView, unfileRecipes } from '../../lib/recipeFolders'
+import { FolderPicker } from '../../components/recipes/FolderPicker'
+import {
+    recipesForView,
+    foldersForView,
+    folderSubtreeRecipeCounts,
+    folderAncestors,
+    validFolderMoveTargets
+} from '../../lib/recipeFolders'
 import pageShell from '../../styles/PageShell.module.css'
 
 interface UserData {
@@ -49,6 +57,7 @@ export default function Recipes() {
     const [activeFolderId, setActiveFolderId] = useState<string>('all')
     const [folderModalOpen, setFolderModalOpen] = useState(false)
     const [selectedIds, setSelectedIds] = useState<string[]>([])
+    const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([])
     const [moveTarget, setMoveTarget] = useState<string>('')
     const [moving, setMoving] = useState(false)
     const [filterTime, setFilterTime] = useState<string[]>([])
@@ -146,7 +155,7 @@ export default function Recipes() {
         setShowHidden(false)
     }
 
-    const filteredRecipes = recipesForView(recipes, activeFolderId, !!searchTerm)
+    const filteredRecipes = recipesForView(recipes, folders, activeFolderId, !!searchTerm)
         .filter(recipe => {
             if (idFilter.length > 0 && !idFilter.includes(recipe._id)) return false
             if (recipe.hidden && !showHidden && !searchTerm && idFilter.length === 0 && bulkAction !== 'hide') return false
@@ -170,10 +179,8 @@ export default function Recipes() {
         })
         .sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.timesCooked || 0) - (a.timesCooked || 0))
 
-    const folderCounts: Record<string, number> = {}
-    recipes.forEach(r => {
-        if (r.folderId) folderCounts[r.folderId] = (folderCounts[r.folderId] || 0) + 1
-    })
+    // Recipes are counted into their folder and every ancestor (subtree count).
+    const folderCounts = folderSubtreeRecipeCounts(folders, recipes)
 
     // Up to five recipe previews per folder, used as the stacked record covers.
     const folderPreviews: Record<string, FolderPreview[]> = {}
@@ -187,12 +194,16 @@ export default function Recipes() {
         })
     })
 
-    // Folder cards: busiest first when browsing everything. Once a folder is
-    // open the cards drop away entirely; a floating Back button takes over.
-    const visibleFolders = activeFolderId === 'all'
-        ? [...folders].sort((a, b) =>
-            (folderCounts[b._id] || 0) - (folderCounts[a._id] || 0) || a.name.localeCompare(b.name))
-        : []
+    // Cards for the current view: top-level folders, or the open folder's children.
+    const visibleFolders = foldersForView(folders, activeFolderId)
+        .slice()
+        .sort((a, b) =>
+            (folderCounts[String(b._id)] || 0) - (folderCounts[String(a._id)] || 0) || a.name.localeCompare(b.name))
+
+    const activeFolder = folders.find(f => String(f._id) === String(activeFolderId)) || null
+    const activeTrail = activeFolder ? folderAncestors(folders, String(activeFolder._id)) : []
+
+    const moveTargets = validFolderMoveTargets(folders, selectedFolderIds)
 
     // Browsing everything (no search/filters) reports the whole library,
     // including recipes filed inside folders.
@@ -200,18 +211,24 @@ export default function Recipes() {
         ? recipes.length
         : filteredRecipes.length
 
-    const openFolder = (id: string) => {
-        // Tapping the active folder again clears the filter (back to All).
-        setActiveFolderId(prev => prev === id ? 'all' : id)
+    const clearSelections = () => {
         setSelectedIds([])
+        setSelectedFolderIds([])
     }
 
-    const handleFolderCreated = (folder: RecipeFolder) => {
-        setFolders(prev => [...prev, folder])
-        setActiveFolderId(folder._id)
+    const openFolder = (id: string) => {
+        setActiveFolderId(id)
+        clearSelections()
+    }
+
+    const handleFolderCreated = () => {
+        // Pull the server's version so the new folder lands under the right
+        // parent (with the correct path) without trusting the POST echo.
+        getFolderDetails()
     }
 
     const handleFolderDelete = async (folder: RecipeFolder) => {
+        const parentTarget = folder.parentId ? String(folder.parentId) : 'all'
         const token = localStorage.getItem('Token')
         try {
             const res = await fetch('/api/RecipeFolders/' + folder._id, {
@@ -223,10 +240,11 @@ export default function Recipes() {
                 alert(data.message || 'Could not delete folder')
                 return
             }
-            // Recipes are kept — just drop their folder tag so they remain in All.
-            setRecipes(prev => unfileRecipes(prev, folder._id))
-            setFolders(prev => prev.filter(f => f._id !== folder._id))
-            if (activeFolderId === folder._id) setActiveFolderId('all')
+            // Recipes + child folders were promoted server-side; reload both so
+            // paths, counts and parents are accurate.
+            if (activeFolderId === folder._id) setActiveFolderId(parentTarget)
+            await Promise.all([getFolderDetails(), getRecipeDetails()])
+            clearSelections()
         } catch (e: any) {
             alert(e?.message || 'Could not delete folder')
         }
@@ -239,19 +257,30 @@ export default function Recipes() {
         )
     }
 
+    const toggleSelectedFolder = (folder: RecipeFolder) => {
+        const id = String(folder._id)
+        setSelectedFolderIds(prev => prev.includes(id)
+            ? prev.filter(x => x !== id)
+            : [...prev, id]
+        )
+    }
+
     const selectAllShown = () => {
         setSelectedIds(filteredRecipes.map(r => r._id))
+        setSelectedFolderIds(visibleFolders.map(f => String(f._id)))
     }
 
     const enterMoveMode = () => {
-        setSelectedIds([])
+        clearSelections()
         setMoveTarget(activeFolderId !== 'all' ? activeFolderId : '')
         setBulkAction('move')
         setBulkMenuOpen(false)
     }
 
+    const moveTargetValid = !moveTarget || moveTargets.allowed.has(moveTarget)
+
     const moveSelected = async () => {
-        if (selectedIds.length === 0 || moving) return
+        if ((selectedIds.length === 0 && selectedFolderIds.length === 0) || moving || !moveTargetValid) return
         setMoving(true)
         const token = localStorage.getItem('Token')
         try {
@@ -261,19 +290,19 @@ export default function Recipes() {
                     'Content-Type': 'application/json',
                     'edgetoken': token || ''
                 },
-                body: JSON.stringify({ recipeIds: selectedIds, folderId: moveTarget || null })
+                body: JSON.stringify({ recipeIds: selectedIds, folderIds: selectedFolderIds, folderId: moveTarget || null })
             })
             const data = await res.json()
             if (data.success === false) {
-                alert(data.message || 'Could not move recipes')
+                alert(data.message || 'Could not move')
                 return
             }
-            const target = moveTarget || undefined
-            setRecipes(prev => prev.map(r => selectedIds.includes(r._id) ? { ...r, folderId: target } : r))
-            setSelectedIds([])
+            // Folder paths may have changed; reload both lists.
+            await Promise.all([getFolderDetails(), getRecipeDetails()])
+            clearSelections()
             setBulkAction(null)
         } catch (e: any) {
-            alert(e?.message || 'Could not move recipes')
+            alert(e?.message || 'Could not move')
         } finally {
             setMoving(false)
         }
@@ -359,7 +388,7 @@ export default function Recipes() {
                                             onClick={() => {
                                                 if (bulkAction) {
                                                     setBulkAction(null)
-                                                    setSelectedIds([])
+                                                    clearSelections()
                                                 } else {
                                                     setBulkMenuOpen(!bulkMenuOpen)
                                                 }
@@ -455,10 +484,40 @@ export default function Recipes() {
                         )}
                 </header>
 
+                {/* Folder path breadcrumb — parents highlighted, current bold */}
+                {activeFolder && (
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-1 text-xs font-semibold">
+                        <button
+                            type="button"
+                            onClick={() => openFolder('all')}
+                            className="shrink-0 rounded-lg px-2 py-1 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                        >
+                            All
+                        </button>
+                        {activeTrail.map(segment => (
+                            <Fragment key={String(segment._id)}>
+                                <ChevronRight size={12} className="shrink-0 text-muted-foreground" />
+                                <button
+                                    type="button"
+                                    onClick={() => openFolder(String(segment._id))}
+                                    className="shrink-0 rounded-lg px-2 py-1 text-terracotta transition-colors hover:bg-terracotta/10"
+                                >
+                                    {segment.name}
+                                </button>
+                            </Fragment>
+                        ))}
+                        <ChevronRight size={12} className="shrink-0 text-muted-foreground" />
+                        <span className="shrink-0 rounded-lg px-2 py-1 font-bold text-foreground">{activeFolder.name}</span>
+                    </div>
+                )}
+
                 {/* Mass move bar */}
                 {bulkAction === 'move' && (
                     <div className="sticky top-2 z-40 flex flex-wrap items-center gap-2 rounded-2xl border border-terracotta/40 bg-card/95 p-2.5 shadow-lg backdrop-blur">
-                        <span className="px-1 text-xs font-bold text-foreground">{selectedIds.length} selected</span>
+                        <span className="px-1 text-xs font-bold text-foreground">
+                            {selectedIds.length} recipe{selectedIds.length === 1 ? '' : 's'}
+                            {selectedFolderIds.length > 0 && ` · ${selectedFolderIds.length} folder${selectedFolderIds.length === 1 ? '' : 's'}`}
+                        </span>
                         <button
                             type="button"
                             onClick={selectAllShown}
@@ -468,32 +527,31 @@ export default function Recipes() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => setSelectedIds([])}
+                            onClick={clearSelections}
                             className="rounded-lg px-2 py-1 text-[11px] font-bold text-muted-foreground hover:bg-muted/60"
                         >
                             Clear
                         </button>
                         <div className="ml-auto flex flex-wrap items-center gap-2">
-                            <select
+                            <FolderPicker
+                                folders={folders}
                                 value={moveTarget}
-                                onChange={(e) => setMoveTarget(e.target.value)}
-                                className="h-9 rounded-xl border border-border bg-secondary px-2 text-xs font-semibold text-foreground focus:outline-none"
-                            >
-                                <option value="">No folder (unfiled)</option>
-                                {folders.map(f => (
-                                    <option key={f._id} value={f._id}>{f.name}</option>
-                                ))}
-                            </select>
+                                onChange={setMoveTarget}
+                                rootLabel="No folder / Top level"
+                                allowedIds={moveTargets.allowed}
+                                allowRoot={moveTargets.allowRoot}
+                                className="w-52"
+                            />
                             <Button
                                 onClick={moveSelected}
-                                disabled={selectedIds.length === 0 || moving}
+                                disabled={(selectedIds.length === 0 && selectedFolderIds.length === 0) || moving || !moveTargetValid}
                                 className="h-9 rounded-xl bg-terracotta px-3 text-primary-foreground hover:bg-terracotta/85"
                             >
                                 {moving ? 'Moving…' : 'Move'}
                             </Button>
                             <Button
                                 variant="ghost"
-                                onClick={() => { setBulkAction(null); setSelectedIds([]) }}
+                                onClick={() => { setBulkAction(null); clearSelections() }}
                                 className="h-9 rounded-xl px-2 text-muted-foreground"
                             >
                                 Cancel
@@ -601,12 +659,15 @@ export default function Recipes() {
                                 <FolderCard
                                     key={folder._id}
                                     name={folder.name}
-                                    count={folderCounts[folder._id] || 0}
-                                    previews={folderPreviews[folder._id] || []}
+                                    count={folderCounts[String(folder._id)] || 0}
+                                    previews={folderPreviews[String(folder._id)] || []}
                                     active={activeFolderId === folder._id}
                                     deleteMode={bulkAction === 'delete'}
-                                    onSelect={() => openFolder(folder._id)}
+                                    selectable={bulkAction === 'move'}
+                                    selected={selectedFolderIds.includes(String(folder._id))}
+                                    onSelect={() => openFolder(String(folder._id))}
                                     onDelete={() => handleFolderDelete(folder)}
+                                    onToggleSelected={() => toggleSelectedFolder(folder)}
                                 />
                             ))}
 
@@ -644,7 +705,7 @@ export default function Recipes() {
                             })}
                         </div>
 
-                        {filteredRecipes.length === 0 && (
+                        {filteredRecipes.length === 0 && (activeFolderId === 'all' || visibleFolders.length === 0) && (
                             <div className="mt-4 flex flex-col items-center justify-center rounded-3xl border border-dashed border-border bg-muted/40 px-6 py-12 text-center">
                                 <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-terracotta/10 text-3xl">
                                     🍳
@@ -682,12 +743,12 @@ export default function Recipes() {
                     </>
                 )}
 
-                {/* Back out of a folder (bottom-left) */}
+                {/* Back up a folder level (bottom-left) */}
                 {activeFolderId !== 'all' && (
                     <Button
-                        onClick={() => openFolder('all')}
-                        title="Back to recipes"
-                        aria-label="Back to recipes"
+                        onClick={() => openFolder(activeFolder?.parentId ? String(activeFolder.parentId) : 'all')}
+                        title="Back"
+                        aria-label="Back"
                         className="fixed bottom-24 sm:bottom-6 left-6 w-14 h-14 rounded-full border border-border bg-secondary text-foreground shadow-2xl hover:bg-secondary/80 hover:scale-110 active:scale-95 transition-all z-50 p-0"
                     >
                         <ArrowLeft size={24} />
@@ -707,6 +768,8 @@ export default function Recipes() {
                 isOpen={folderModalOpen}
                 onClose={() => setFolderModalOpen(false)}
                 onCreated={handleFolderCreated}
+                folders={folders}
+                defaultParentId={activeFolderId !== 'all' ? activeFolderId : null}
             />
 
             <FilterSheet
