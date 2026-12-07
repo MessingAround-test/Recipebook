@@ -5,6 +5,7 @@ import { PageHeader } from '../components/PageHeader'
 import { useAuthGuard } from '../lib/useAuthGuard'
 import { useRouter } from 'next/router'
 import { calculateDailyIntake, NUTRIENT_LABELS, UserProfile, DailyIntakeTargets } from '../lib/dailyIntake'
+import { FOOD_GROUPS, FOOD_GROUP_ORDER, targetServesForGender } from '../lib/foodGroups'
 import { MdArrowBack, MdPerson, MdFitnessCenter, MdRestaurant, MdScience } from 'react-icons/md'
 
 const ACTIVITY_OPTIONS = [
@@ -37,7 +38,7 @@ const RESTRICTION_OPTIONS = [
     { value: 'halal', label: 'Halal', desc: 'Halal dietary laws' },
 ]
 
-type Group = 'macro' | 'mineral' | 'vitamin'
+type Group = 'macro' | 'mineral' | 'vitamin' | 'intake'
 
 function NutrientBar({ label, value, target, unit }: { label: string; value?: number; target: number; unit: string }) {
     const pct = value !== undefined ? Math.min((value / target) * 100, 120) : 0
@@ -418,7 +419,7 @@ export default function DailyIntakePage() {
 
                         {/* Group tabs */}
                         <div className="flex gap-1 mb-5 bg-muted/20 rounded-lg p-1">
-                            {(['macro', 'mineral', 'vitamin'] as Group[]).map(g => (
+                            {(['macro', 'mineral', 'vitamin', 'intake'] as Group[]).map(g => (
                                 <button
                                     key={g}
                                     id={`tab-${g}`}
@@ -429,12 +430,34 @@ export default function DailyIntakePage() {
                                             : 'text-muted-foreground hover:text-foreground'
                                     }`}
                                 >
-                                    {g === 'macro' ? '🥗 Macros' : g === 'mineral' ? '⚗️ Minerals' : '💊 Vitamins'}
+                                    {g === 'macro' ? '🥗 Macros' : g === 'mineral' ? '⚗️ Minerals' : g === 'vitamin' ? '💊 Vitamins' : '🍽️ Intake'}
                                 </button>
                             ))}
                         </div>
 
                         {/* Nutrient rows */}
+                        {activeGroup === 'intake' ? (
+                            <div className="space-y-2">
+                                {FOOD_GROUP_ORDER.map(key => {
+                                    const def = FOOD_GROUPS[key]
+                                    const tgt = targetServesForGender(key, profile.gender)
+                                    return (
+                                        <div key={key} className="rounded-xl border border-border/40 bg-muted/10 p-3">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-sm font-semibold text-foreground">{def.emoji} {def.label}</span>
+                                                <span className="text-[11px] font-bold text-emerald-400 whitespace-nowrap">Target {tgt}</span>
+                                            </div>
+                                            <div className="text-[11px] text-muted-foreground mt-1">
+                                                Guide: {def.minServes}–{def.maxServes} serves/day · 1 serve = {def.serveDescription}
+                                            </div>
+                                        </div>
+                                    )
+                                })}
+                                <p className="text-[10px] text-muted-foreground mt-2 leading-relaxed">
+                                    Targets use the lower guideline for women and the upper for men (midpoint for other). Track actual serves on the Daily Tracker.
+                                </p>
+                            </div>
+                        ) : (
                         <div className="space-y-1 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
                             {groupedKeys(activeGroup).map(([key, meta]) => {
                                 if (key === 'energy_kcal') return null
@@ -448,6 +471,7 @@ export default function DailyIntakePage() {
                                 )
                             })}
                         </div>
+                        )}
 
                         <p className="text-[10px] text-muted-foreground mt-6 border-t border-border/20 pt-4 leading-relaxed">
                             <MdScience size={14} className="inline mr-1 text-emerald-500" />

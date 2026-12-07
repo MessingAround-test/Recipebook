@@ -143,6 +143,9 @@ const RecipeSchema = new mongoose.Schema(
         sourceUrl: { type: String, required: false },
         // Explore overlay (additive, optional). See dishListRefSchema.
         dishListRefs: { type: [dishListRefSchema], required: false },
+        // Optional organizing folder. Missing/null = unfiled. Recipe identity
+        // and routes (/recipes/[id], /api/Recipe/[id]) never depend on it.
+        folderId: { type: mongoose.Schema.Types.ObjectId, ref: 'RecipeFolder', index: true },
         location: { type: recipeLocationSchema, required: false }
     },
     { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } }

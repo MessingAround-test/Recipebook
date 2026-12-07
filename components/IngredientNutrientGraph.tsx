@@ -1,7 +1,17 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { NUTRIENT_LABELS, DailyIntakeTargets } from '../lib/dailyIntake';
 import { normalizeToGrams } from '../lib/conversion';
 import { computeNutrientHighlights, NutrientHighlight } from '../lib/nutrientHighlights';
+import {
+    FOOD_GROUPS,
+    FOOD_GROUP_ORDER,
+    FoodGroupKey,
+    GroupServe,
+    blankGroupTotals,
+    servesForItem,
+    targetServesForGender,
+} from '../lib/foodGroups';
+import { getCachedDefinition, loadDefinitions } from '../lib/nutritionDefinitions';
 import Skeleton from './Skeleton';
 
 // ─── Default fallback targets (no profile) ────────────────────────────────────
@@ -31,6 +41,7 @@ const DEFAULT_TARGETS: DailyIntakeTargets = {
 };
 
 type NutrientGroup = 'macro' | 'mineral' | 'vitamin';
+type ActiveGroup = NutrientGroup | 'intake';
 
 // Keys that map from IngredientConversion vitamins_per_100g / minerals_per_100g → DailyIntakeTargets
 // These are the keys the AI returns inside each ingredient's conversion document
@@ -62,9 +73,8 @@ function blankTotals(): Record<keyof DailyIntakeTargets, number> {
 }
 
 // Global caches to prevent redundant API calls across instances
-const globalDefinitionCache: Record<string, any> = {};
-const attemptedNames = new Set<string>();
 let globalTargetsCache: DailyIntakeTargets | null = null;
+let globalGenderCache: string | null = null;
 
 function formatValue(v: number): string {
     if (!Number.isFinite(v) || v === 0) return '0';
@@ -209,12 +219,14 @@ export default function IngredientNutrientGraph({
     onClickNutrient?: (key: string) => void;
     recipeServings?: number;
 }) {
-    const [activeGroup, setActiveGroup] = useState<NutrientGroup>('macro');
+    const [activeGroup, setActiveGroup] = useState<ActiveGroup>('macro');
     const [selectedIngredient, setSelectedIngredient] = useState('');
     const [definitions, setDefinitions] = useState<Record<string, any>>({}); // name -> RAW conversion data
     const [isLogging, setIsLogging] = useState(false);
     const [targets, setTargets] = useState<DailyIntakeTargets>(DEFAULT_TARGETS);
+    const [gender, setGender] = useState<string>(globalGenderCache || 'other');
     const [totals, setTotals] = useState<Record<string, number>>(blankTotals());
+    const [groupTotals, setGroupTotals] = useState<Record<FoodGroupKey, GroupServe>>(blankGroupTotals());
     const [isLoading, setIsLoading] = useState(true);
     const [targetsReady, setTargetsReady] = useState(false);
 
@@ -246,6 +258,7 @@ export default function IngredientNutrientGraph({
     useEffect(() => {
         if (globalTargetsCache) {
             setTargets(globalTargetsCache);
+            if (globalGenderCache) setGender(globalGenderCache);
             setTargetsReady(true);
             return;
         }
@@ -261,73 +274,56 @@ export default function IngredientNutrientGraph({
                     globalTargetsCache = data.targets;
                     setTargets(data.targets);
                 }
+                if (data.success && data.profile?.gender) {
+                    globalGenderCache = data.profile.gender;
+                    setGender(data.profile.gender);
+                }
             })
             .catch(() => { /* use defaults */ })
             .finally(() => setTargetsReady(true));
-    }, []);
-
-    // ── Fetch raw conversion definition for one ingredient ─────────────────
-    const loadDefinition = useCallback(async (name: string) => {
-        if (!name || globalDefinitionCache[name] || attemptedNames.has(name)) return;
-
-        const token = typeof window !== 'undefined' ? localStorage.getItem('Token') : null;
-        if (!token) return;
-
-        attemptedNames.add(name);
-        try {
-            const res = await fetch(`/api/Nutrition?search_term=${encodeURIComponent(name)}&quantity=100&qType=gram`, {
-                headers: { edgetoken: token },
-            }).catch(() => null);
-
-            const json = res ? await res.json().catch(() => null) : null;
-            const data = json?.data?.[0] ?? {};
-            if (data.name) {
-                globalDefinitionCache[name] = data;
-            }
-        } catch {
-            /* ignore — ingredient simply won't contribute data */
-        }
     }, []);
 
     // ── Load all definitions as a batch, then paint once ──────────────────
     useEffect(() => {
         let cancelled = false;
         const names: string[] = Array.from(new Set(
-            ingredients.map(ing => ing.Name || ing.name).filter(Boolean)
+            ingredients.map(ing => (ing.Name || ing.name)).filter(Boolean)
         ));
 
-        const applyCached = () => {
-            const merged: Record<string, any> = {};
-            names.forEach(n => { if (globalDefinitionCache[n]) merged[n] = globalDefinitionCache[n]; });
-            if (!cancelled) setDefinitions(merged);
-        };
-
-        const missing = names.filter(n => !globalDefinitionCache[n] && !attemptedNames.has(n));
-
         if (names.length === 0) {
-            // Ingredients haven't arrived yet — keep showing the skeleton.
             return;
         }
 
-        if (missing.length === 0) {
+        const applyCached = () => {
+            const merged: Record<string, any> = {};
+            names.forEach(n => {
+                const def = getCachedDefinition(n);
+                if (def) merged[n] = def;
+            });
+            if (!cancelled) setDefinitions(merged);
+        };
+
+        const allCached = names.every(n => getCachedDefinition(n));
+        if (allCached) {
             applyCached();
             setIsLoading(false);
             return;
         }
 
         setIsLoading(true);
-        Promise.all(missing.map(n => loadDefinition(n))).then(() => {
+        loadDefinitions(names).then(merged => {
             if (cancelled) return;
-            applyCached();
+            setDefinitions(merged);
             setIsLoading(false);
         });
 
         return () => { cancelled = true; };
-    }, [ingredients, loadDefinition]);
+    }, [ingredients]);
 
     // ── Recompute totals whenever definitions or ingredients change ─
     useEffect(() => {
         const acc = blankTotals();
+        const grp = blankGroupTotals();
 
         // Filter by selected ingredient if needed
         const filteredIngredients = selectedIngredient
@@ -360,9 +356,22 @@ export default function IngredientNutrientGraph({
             MINERAL_KEYS.forEach(k => {
                 acc[k] = (acc[k] || 0) + (def[k] || 0) * ratio;
             });
+
+            // Australian Dietary Guidelines food groups
+            const serve = servesForItem({
+                name,
+                category: def.category,
+                grams: grams ?? null,
+                energy_kcal: (def.energy_kcal || 0) * ratio,
+            });
+            if (serve) {
+                grp[serve.group].serves += serve.serves;
+                grp[serve.group].grams += serve.grams;
+            }
         });
 
         setTotals(acc);
+        setGroupTotals(grp);
     }, [definitions, ingredients, selectedIngredient]);
 
     // ── Scale the whole-batch totals to the selected number of servings ──────
@@ -374,12 +383,26 @@ export default function IngredientNutrientGraph({
         return out;
     }, [totals, batchServings, selectedServings]);
 
+    const displayGroupTotals = useMemo(() => {
+        const scale = selectedServings / batchServings;
+        const out = blankGroupTotals();
+        FOOD_GROUP_ORDER.forEach(k => {
+            out[k].serves = groupTotals[k].serves * scale;
+            out[k].grams = groupTotals[k].grams * scale;
+        });
+        return out;
+    }, [groupTotals, batchServings, selectedServings]);
+
+    const groupsOnTarget = FOOD_GROUP_ORDER.filter(
+        k => displayGroupTotals[k].serves >= targetServesForGender(k, gender)
+    ).length;
+
     const highlights = useMemo(
         () => computeNutrientHighlights(displayTotals, targets),
         [displayTotals, targets]
     );
 
-    const activeKeys = GROUP_KEYS[activeGroup];
+    const activeKeys = activeGroup === 'intake' ? [] : GROUP_KEYS[activeGroup];
 
     const hasVitaminData = Object.values(definitions).some(d => d && (d.vitamin_a_ug > 0 || d.vitamin_c_mg > 0));
 
@@ -481,25 +504,74 @@ export default function IngredientNutrientGraph({
                     ))}
                 </select>
 
-                <div className="inline-flex gap-0.5 md:gap-1 bg-muted/20 rounded-lg p-0.5 md:p-1 shadow-inner shrink-0">
-                    {(['macro', 'mineral', 'vitamin'] as NutrientGroup[]).map(g => (
+                <div className="inline-flex gap-0.5 md:gap-1 bg-muted/20 rounded-lg p-0.5 md:p-1 shadow-inner shrink-0 max-w-full overflow-x-auto no-scrollbar">
+                    {(['macro', 'mineral', 'vitamin', 'intake'] as ActiveGroup[]).map(g => (
                         <button
                             key={g}
                             id={`nutrient-tab-${g}`}
                             onClick={() => setActiveGroup(g)}
-                            className={`flex items-center justify-center truncate px-1.5 md:px-4 py-1.5 min-h-[34px] md:min-h-[38px] rounded-md text-[10px] md:text-[11px] font-medium uppercase tracking-widest transition-all ${
+                            className={`flex items-center justify-center truncate px-1.5 md:px-3 py-1.5 min-h-[34px] md:min-h-[38px] rounded-md text-[10px] md:text-[11px] font-medium uppercase tracking-widest transition-all ${
                                 activeGroup === g
                                     ? 'bg-card text-foreground shadow-sm'
                                     : 'text-muted-foreground hover:text-foreground'
                             }`}
                         >
-                            {g === 'macro' ? '🥗 Macros' : g === 'mineral' ? '⚗️ Minerals' : '💊 Vitamins'}
+                            {g === 'macro' ? '🥗 Macros' : g === 'mineral' ? '⚗️ Minerals' : g === 'vitamin' ? '💊 Vitamins' : '🍽️ Intake'}
                         </button>
                     ))}
                 </div>
             </div>
 
             {/* Nutrient bars — label inside, fill = %DI, values to the right */}
+            {activeGroup === 'intake' ? (
+                <div className="mb-6">
+                    <div className="flex items-center justify-between mb-3 text-[10px] md:text-[11px] font-medium uppercase tracking-widest">
+                        <span className="text-muted-foreground">Australian Dietary Guidelines</span>
+                        <span className={groupsOnTarget >= FOOD_GROUP_ORDER.length ? 'text-emerald-400' : 'text-amber-400'}>
+                            {groupsOnTarget} of {FOOD_GROUP_ORDER.length} on target
+                        </span>
+                    </div>
+                    <div className="flex flex-col gap-1.5 md:gap-2">
+                        {FOOD_GROUP_ORDER.map(key => {
+                            const def = FOOD_GROUPS[key];
+                            const tgt = targetServesForGender(key, gender);
+                            const val = displayGroupTotals[key].serves;
+                            const grams = displayGroupTotals[key].grams;
+                            const pct = tgt > 0 ? (val / tgt) * 100 : 0;
+                            const met = val >= tgt;
+                            const colour = met ? '#10b981' : pct >= 50 ? '#f59e0b' : '#38bdf8';
+                            return (
+                                <div key={key} className="flex items-center gap-2 md:gap-3">
+                                    <div className="relative flex-1 min-w-0 h-5 md:h-6 rounded-md bg-muted/40 overflow-hidden">
+                                        <div
+                                            className="absolute inset-y-0 left-0 rounded-md transition-all duration-500"
+                                            style={{ width: `${Math.min(Math.max(pct, 0), 100)}%`, backgroundColor: `${colour}59` }}
+                                        />
+                                        <div className="absolute inset-y-0 flex items-center gap-1 min-w-0" style={{ left: '0.5rem', right: '0.25rem' }}>
+                                            <span className="text-[10px] md:text-[13px]">{def.emoji}</span>
+                                            <span className="text-[10px] md:text-[13px] font-medium truncate text-foreground/90">{def.label}</span>
+                                            <span className="text-[10px] md:text-[13px] font-medium tabular-nums shrink-0" style={{ color: colour }}>
+                                                {Math.round(pct)}%
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <span className="w-[108px] md:w-[150px] shrink-0 text-right leading-tight">
+                                        <span className={`block text-[9px] md:text-[11px] font-bold tabular-nums ${met ? 'text-emerald-400' : 'text-muted-foreground'}`}>
+                                            {val.toFixed(1)} / {tgt} serves {met ? '✓' : 'Low'}
+                                        </span>
+                                        <span className="block text-[8px] md:text-[10px] text-muted-foreground tabular-nums truncate">
+                                            {Math.round(grams)} g · 1 serve = {def.serveDescription}
+                                        </span>
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                    <p className="text-[10px] text-muted-foreground mt-3">
+                        Targets use the lower guideline for women and the upper for men (midpoint for other). Serves are estimated from logged weights (grains from energy at 500 kJ per serve).
+                    </p>
+                </div>
+            ) : (
             <div className="flex flex-col gap-1.5 md:gap-2 mb-6">
                 {activeKeys.map(key => {
                     const meta = NUTRIENT_LABELS[key];
@@ -575,6 +647,7 @@ export default function IngredientNutrientGraph({
                     );
                 })}
             </div>
+            )}
 
             {/* Vitamin data warning */}
             {activeGroup === 'vitamin' && !hasVitaminData && (

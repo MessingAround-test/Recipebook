@@ -38,6 +38,7 @@ export interface SaveRecipePayload {
     sourceUrl?: string
     sourceNotes?: string
     dishListRefs?: Array<{ listId?: string; itemId?: string; listName?: string }>
+    folderId?: string
     location?: { country?: string; region?: string; city?: string; lat?: number; lng?: number }
 }
 
@@ -183,6 +184,7 @@ export const saveRecipe = async (payload: SaveRecipePayload): Promise<any> => {
             sourceUrl: payload.sourceUrl || undefined,
             sourceNotes: payload.sourceNotes || undefined,
             dishListRefs: payload.dishListRefs,
+            folderId: payload.folderId || undefined,
             location: payload.location,
             instructions: normalizeInstructionsForSave(payload.instructions),
             ingreds: normalizeIngredientsForSave(payload.ingreds)

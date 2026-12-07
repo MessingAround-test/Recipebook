@@ -286,6 +286,9 @@ export default function CreateRecipe() {
     const [recipeMealTypes, setRecipeMealTypes] = useState<string[]>([])
     const [recipeCarbType, setRecipeCarbType] = useState<string>("")
     const [recipeServings, setRecipeServings] = useState<number | string>("")
+    // Folder is a lightweight organizing tag; '' = unfiled (no folder).
+    const [recipeFolderId, setRecipeFolderId] = useState<string>("")
+    const [folders, setFolders] = useState<Array<{ _id: string; name: string }>>([])
     // Where the dish is from. lat/lng are filled by the geocoder (auto-fill /
     // bulk tools); editing the place text clears them so the pin is re-resolved.
     const [recipeLocation, setRecipeLocation] = useState<{ country: string; region: string; city: string; lat?: number; lng?: number; regionSearchFailed?: boolean }>({ country: '', region: '', city: '' })
@@ -347,6 +350,23 @@ export default function CreateRecipe() {
     useEffect(() => {
         if (presetSourceUrl) setSiteUrl(presetSourceUrl)
     }, [presetSourceUrl])
+
+    // Seed the folder when creating from inside a folder (?folderId=).
+    useEffect(() => {
+        const f = typeof router.query.folderId === 'string' ? router.query.folderId : ''
+        if (f) setRecipeFolderId(f)
+    }, [router.query.folderId])
+
+    // Load the user's folders for the save-into-folder selector.
+    useEffect(() => {
+        if (!isAuthed) return
+        const token = localStorage.getItem('Token')
+        if (!token) return
+        fetch('/api/RecipeFolders', { headers: { edgetoken: token } })
+            .then(r => r.json())
+            .then(d => { if (d.success) setFolders(d.data || []) })
+            .catch(() => {})
+    }, [isAuthed])
 
     // Seed the location fields from a dish list item handed over via ?loc=.
     useEffect(() => {
@@ -785,6 +805,7 @@ export default function CreateRecipe() {
                         "mealTypes": recipeMealTypes,
                         "carbType": recipeCarbType || undefined,
                         "servings": recipeServings !== "" ? Number(recipeServings) : undefined,
+                        "folderId": recipeFolderId || null,
                         "sourceUrl": recipeSourceUrl || undefined,
                         "sourceNotes": sourceNotes || undefined,
                         "location": finalLocation,
@@ -828,6 +849,7 @@ export default function CreateRecipe() {
                      carbType: recipeCarbType || undefined,
                      carbSide: carbSideSaveBody(),
                     servings: recipeServings !== "" ? Number(recipeServings) : undefined,
+                    folderId: recipeFolderId || undefined,
                     sourceUrl: recipeSourceUrl || undefined,
                     sourceNotes: sourceNotes || undefined,
                     dishListRefs: listId ? [{ listId, itemId: listItemId, listName }] : undefined,
@@ -1281,6 +1303,7 @@ export default function CreateRecipe() {
                         if (data.res.carbSide?.state === 'analyzed') setCarbAnalysis(data.res.carbSide)
                         recipeLoadedRef.current = true
                         setRecipeServings(data.res.servings || "")
+                        setRecipeFolderId(data.res.folderId || "")
                         setRecipeLocation({
                             country: data.res.location?.country || '',
                             region: data.res.location?.region || '',
@@ -1334,6 +1357,7 @@ export default function CreateRecipe() {
         servingCount > 0 ? `${servingCount} serving${servingCount === 1 ? '' : 's'}` : '',
         ...recipeMealTypes,
         recipeCarbType,
+        folders.find(f => f._id === recipeFolderId)?.name || '',
         [recipeLocation.city || recipeLocation.region, recipeLocation.country].filter(Boolean).join(', ')
     ].filter(Boolean)
 
@@ -1419,6 +1443,19 @@ export default function CreateRecipe() {
                                                 </button>
                                             )
                                         })}
+                                    </div>
+                                    <div className="mt-4 space-y-2">
+                                        <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Save into folder</label>
+                                        <select
+                                            value={recipeFolderId}
+                                            onChange={(e) => setRecipeFolderId(e.target.value)}
+                                            className="input-modern"
+                                        >
+                                            <option value="">No folder</option>
+                                            {folders.map(f => (
+                                                <option key={f._id} value={f._id}>{f.name}</option>
+                                            ))}
+                                        </select>
                                     </div>
                                 </div>
 
@@ -1573,6 +1610,19 @@ export default function CreateRecipe() {
                                     className="w-full bg-transparent text-2xl sm:text-3xl md:text-4xl font-bold leading-tight tracking-tight outline-none text-foreground placeholder:text-muted-foreground rounded transition-colors focus:bg-background"
                                 />
                                 <p className="text-xs text-muted-foreground mt-3 mb-6">You can rename it any time.</p>
+                                <div className="space-y-2 mb-5 max-w-sm">
+                                    <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Save into folder</label>
+                                    <select
+                                        value={recipeFolderId}
+                                        onChange={(e) => setRecipeFolderId(e.target.value)}
+                                        className="input-modern"
+                                    >
+                                        <option value="">No folder</option>
+                                        {folders.map(f => (
+                                            <option key={f._id} value={f._id}>{f.name}</option>
+                                        ))}
+                                    </select>
+                                </div>
                                 <button type="submit" disabled={!recipeName.trim()} className={primaryBtnClass}>
                                     <Pencil size={16} /> Start building
                                 </button>
@@ -1822,6 +1872,17 @@ export default function CreateRecipe() {
                                         ))}
                                     </select>
                                 </div>
+                                {isEditMode && (
+                                    <div className="space-y-2">
+                                        <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Folder</label>
+                                        <select value={recipeFolderId} onChange={(e) => setRecipeFolderId(e.target.value)} className="input-modern">
+                                            <option value="">No folder</option>
+                                            {folders.map(f => (
+                                                <option key={f._id} value={f._id}>{f.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                )}
                                 <div className="space-y-2 sm:col-span-2 lg:col-span-3">
                                     <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block ml-1">Origin</label>
                                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

@@ -1,5 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { NUTRIENT_LABELS, DailyIntakeTargets } from '../lib/dailyIntake';
+import {
+    FOOD_GROUPS,
+    FOOD_GROUP_ORDER,
+    FoodGroupKey,
+    GroupServe,
+    blankGroupTotals,
+    servesForItem,
+    targetServesForGender,
+} from '../lib/foodGroups';
 import { FiChevronLeft, FiChevronRight, FiAlertTriangle, FiCalendar } from 'react-icons/fi';
 import SymptomStatsView from './SymptomStatsView';
 
@@ -105,13 +114,31 @@ interface WeeklyNutrientGraphProps {
     onClickNutrient?: (key: string) => void;
 }
 
+interface GroupStat {
+    key: FoodGroupKey;
+    label: string;
+    emoji: string;
+    serveDescription: string;
+    totalCumulative: number;
+    totalGrams: number;
+    cumulativeTarget: number;
+    cumulativePct: number;
+    todayValue: number;
+    todayPct: number;
+    avgValue: number;
+    avgPct: number;
+    grade: Grade;
+    activeDaysCount: number;
+}
+
 export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientGraphProps = {}) {
     const [targets, setTargets] = useState<DailyIntakeTargets>(DEFAULT_TARGETS);
     const [userProfile, setUserProfile] = useState<any>(null);
     const [dailyTotals, setDailyTotals] = useState<Record<string, Record<string, number>>>({});
+    const [dailyGroupServes, setDailyGroupServes] = useState<Record<string, Record<FoodGroupKey, GroupServe>>>({});
     const [loading, setLoading] = useState(false);
     const [period, setPeriod] = useState<Period>('month');
-    const [filter, setFilter] = useState<'all' | 'macro' | 'mineral' | 'vitamin' | 'custom' | 'symptoms'>('all');
+    const [filter, setFilter] = useState<'all' | 'macro' | 'mineral' | 'vitamin' | 'custom' | 'symptoms' | 'intake'>('all');
     const [customFilters, setCustomFilters] = useState<(keyof DailyIntakeTargets)[]>([]);
     const [endDate, setEndDate] = useState<Date>(() => new Date());
 
@@ -170,7 +197,11 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
                 const data = await res.json();
                 if (data.success && data.logs) {
                     const acc: Record<string, Record<string, number>> = {};
-                    rangeDates.forEach(d => (acc[d] = blankTotals()));
+                    const groupAcc: Record<string, Record<FoodGroupKey, GroupServe>> = {};
+                    rangeDates.forEach(d => {
+                        acc[d] = blankTotals();
+                        groupAcc[d] = blankGroupTotals();
+                    });
                     data.logs.forEach((log: any) => {
                         if (acc[log.date]) {
                             acc[log.date].exercise_kcal = log.exercise_kcal || 0;
@@ -178,10 +209,21 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
                                 if (item.nutrients) Object.keys(item.nutrients).forEach(k => {
                                     if (acc[log.date][k] !== undefined) acc[log.date][k] += item.nutrients[k];
                                 });
+                                const serve = servesForItem({
+                                    name: item.name,
+                                    category: item.category,
+                                    grams: item.grams,
+                                    energy_kcal: item.nutrients?.energy_kcal,
+                                });
+                                if (serve) {
+                                    groupAcc[log.date][serve.group].serves += serve.serves;
+                                    groupAcc[log.date][serve.group].grams += serve.grams;
+                                }
                             });
                         }
                     });
                     setDailyTotals(acc);
+                    setDailyGroupServes(groupAcc);
                 }
             } catch (e) { console.error('Error fetching nutrient data', e); }
             finally { setLoading(false); }
@@ -219,6 +261,43 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
             };
         });
     }, [dailyTotals, targets, rangeDates, todayStr, period]);
+
+    const groupStats: GroupStat[] = useMemo(() => {
+        if (Object.keys(dailyGroupServes).length === 0) return [];
+        const activeDays = rangeDates.filter(d => (dailyTotals[d]?.energy_kcal ?? 0) > 0);
+        const activeDaysCount = activeDays.length || 1;
+        const gender = userProfile?.gender;
+
+        return FOOD_GROUP_ORDER.map(key => {
+            const def = FOOD_GROUPS[key];
+            const target = targetServesForGender(key, gender);
+            const totalCumulative = rangeDates.reduce((a, d) => a + (dailyGroupServes[d]?.[key]?.serves ?? 0), 0);
+            const totalGrams = rangeDates.reduce((a, d) => a + (dailyGroupServes[d]?.[key]?.grams ?? 0), 0);
+            const todayValue = dailyGroupServes[todayStr]?.[key]?.serves ?? 0;
+            const cumulativeTarget = target * activeDaysCount;
+            const cumulativePct = cumulativeTarget > 0 ? (totalCumulative / cumulativeTarget) * 100 : 0;
+            const todayPct = target > 0 ? (todayValue / target) * 100 : 0;
+            const avgValue = totalCumulative / activeDaysCount;
+            const avgPct = target > 0 ? (avgValue / target) * 100 : 0;
+
+            return {
+                key,
+                label: def.label,
+                emoji: def.emoji,
+                serveDescription: def.serveDescription,
+                totalCumulative,
+                totalGrams,
+                cumulativeTarget,
+                cumulativePct,
+                todayValue,
+                todayPct,
+                avgValue,
+                avgPct,
+                grade: getGrade(cumulativePct),
+                activeDaysCount,
+            };
+        });
+    }, [dailyGroupServes, dailyTotals, userProfile, rangeDates, todayStr]);
 
     const filteredStats = useMemo(() => {
         return nutrientStats.filter(s => {
@@ -315,6 +394,73 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
         );
     };
 
+    // Food-group card for the Daily Intake filter
+    const FoodGroupCard = ({ stat }: { stat: GroupStat }) => {
+        const gc = GRADE_CONFIG[stat.grade];
+        const pct = stat.cumulativePct;
+        const barColor = pct >= 90 ? 'bg-olive' : pct >= 75 ? 'bg-water' : pct >= 60 ? 'bg-butter' : pct >= 40 ? 'bg-butter' : 'bg-berry';
+
+        return (
+            <div className={`group relative overflow-hidden ${gc.bg} border ${gc.border} rounded-2xl p-4 flex flex-col gap-3`}>
+                <div className={`absolute -top-2 -right-2 text-6xl font-black opacity-5 pointer-events-none ${gc.color}`}>{stat.grade}</div>
+
+                <div className="flex items-center justify-between gap-1 relative z-10">
+                    <span className="text-[10px] font-black uppercase tracking-[0.1em] text-muted-foreground/80 truncate">{stat.emoji} {stat.label}</span>
+                    <div className={`flex items-center justify-center w-7 h-7 rounded-full ${gc.bg} border ${gc.border} text-xs font-black ${gc.color}`}>
+                        {stat.grade}
+                    </div>
+                </div>
+
+                <div className="space-y-1.5 relative z-10">
+                    <div className="h-2 w-full bg-black/30 rounded-full overflow-hidden shadow-inner">
+                        <div className={`h-full ${barColor} transition-all duration-1000 ease-out rounded-full shadow-[0_0_8px_rgba(0,0,0,0.3)]`}
+                            style={{ width: `${Math.min(pct, 100)}%` }} />
+                    </div>
+                </div>
+
+                <div className="bg-black/20 rounded-xl p-2.5 border border-border space-y-1 relative z-10">
+                    <div className="text-[8px] font-black uppercase tracking-widest text-muted-foreground/50">Cumulative Period</div>
+                    <div className="flex items-baseline justify-between">
+                        <div className="text-sm font-black tabular-nums">
+                            {stat.totalCumulative.toFixed(1)}
+                            <span className="text-[10px] text-muted-foreground/40 mx-1">/</span>
+                            {stat.cumulativeTarget.toFixed(1)}
+                            <span className="text-[9px] text-muted-foreground/40 ml-1">serves</span>
+                        </div>
+                        <div className={`text-[10px] font-black ${gc.color}`}>
+                            {Math.round(stat.cumulativePct)}%
+                        </div>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-[9px] relative z-10">
+                    <div className="space-y-1">
+                        <div className="flex justify-between items-center text-muted-foreground/60 font-bold uppercase tracking-tighter">
+                            <span>Today</span>
+                            <span className="text-foreground">{stat.todayValue.toFixed(1)}</span>
+                        </div>
+                        <div className="h-1 bg-foreground/5 rounded-full overflow-hidden">
+                            <div className="h-full bg-water/50 rounded-full" style={{ width: `${Math.min(stat.todayPct, 100)}%` }} />
+                        </div>
+                    </div>
+                    <div className="space-y-1">
+                        <div className="flex justify-between items-center text-muted-foreground/60 font-bold uppercase tracking-tighter">
+                            <span>Daily Avg</span>
+                            <span className="text-foreground">{stat.avgValue.toFixed(1)}</span>
+                        </div>
+                        <div className="h-1 bg-foreground/5 rounded-full overflow-hidden">
+                            <div className="h-full bg-purple-500/50 rounded-full" style={{ width: `${Math.min(stat.avgPct, 100)}%` }} />
+                        </div>
+                    </div>
+                </div>
+
+                <div className="text-[8px] font-black uppercase tracking-widest text-muted-foreground/50 border-t border-border/40 pt-2">
+                    1 serve = {stat.serveDescription}
+                </div>
+            </div>
+        );
+    };
+
     // Grade section header for "all" view
     const GradeSection = ({ grade, stats }: { grade: Grade; stats: NutrientStat[] }) => {
         if (stats.length === 0) return null;
@@ -374,12 +520,12 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
             {/* Filter row */}
             <div className="mb-4">
                 <div className="flex gap-0.5 bg-muted/20 rounded-lg p-0.5 overflow-x-auto no-scrollbar">
-                    {(['all', 'macro', 'mineral', 'vitamin', 'symptoms', 'custom'] as const).map(g => (
+                    {(['all', 'intake', 'macro', 'mineral', 'vitamin', 'symptoms', 'custom'] as const).map(g => (
                         <button key={g} onClick={() => setFilter(g)}
                             className={`flex-none px-3 py-2 min-h-[40px] rounded-md text-[9px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${
                                 filter === g ? 'bg-olive text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                             }`}>
-                            {g === 'all' ? '🌎 All' : g === 'macro' ? '🥗 Macros' : g === 'mineral' ? '⚗️ Minerals' : g === 'vitamin' ? '💊 Vitamins' : g === 'symptoms' ? '🤒 Symptoms' : '🎛️ Custom'}
+                            {g === 'all' ? '🌎 All' : g === 'intake' ? '🍽️ Daily Intake' : g === 'macro' ? '🥗 Macros' : g === 'mineral' ? '⚗️ Minerals' : g === 'vitamin' ? '💊 Vitamins' : g === 'symptoms' ? '🤒 Symptoms' : '🎛️ Custom'}
                         </button>
                     ))}
                 </div>
@@ -423,6 +569,16 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
 
                 {filter === 'symptoms' ? (
                     <SymptomStatsView startDate={startDateStr} endDate={endDateStr} />
+                ) : filter === 'intake' ? (
+                    /* Australian Dietary Guidelines food groups */
+                    <div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-3">
+                            {groupStats.map(s => <FoodGroupCard key={s.key} stat={s} />)}
+                        </div>
+                        {groupStats.length === 0 && !loading && (
+                            <div className="text-center py-12 text-muted-foreground text-sm">No food-group data for this period.</div>
+                        )}
+                    </div>
                 ) : filter === 'all' ? (
                     /* Grouped by grade */
                     <div>
@@ -442,14 +598,16 @@ export default function WeeklyNutrientGraph({ onClickNutrient }: WeeklyNutrientG
             </div>
 
             {/* Bottom summary */}
-            {filter !== 'symptoms' && nutrientStats.length > 0 && (
+            {filter !== 'symptoms' && (filter === 'intake' ? groupStats.length > 0 : nutrientStats.length > 0) && (
                 <div className="mt-6 bg-muted/10 border border-border rounded-2xl p-4">
                     <div className="text-[9px] font-black uppercase tracking-[0.2em] text-muted-foreground mb-3">
                         {PERIOD_CONFIG[period].label} Report Card
                     </div>
                     <div className="flex flex-wrap gap-3">
                         {(['A', 'B', 'C', 'D', 'F'] as Grade[]).map(g => {
-                            const count = gradeGroups[g]?.length ?? 0;
+                            const count = filter === 'intake'
+                                ? groupStats.filter(s => s.grade === g).length
+                                : gradeGroups[g]?.length ?? 0;
                             if (count === 0) return null;
                             const gc = GRADE_CONFIG[g];
                             return (

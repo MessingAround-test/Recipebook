@@ -4,6 +4,7 @@ import dbConnect from '../../../lib/dbConnect'
 import User from '../../../models/User'
 import mongoose from 'mongoose'
 import Recipe from '../../../models/Recipe'
+import RecipeFolder from '../../../models/RecipeFolder'
 import { saveRecipeImages, deleteRecipeImages, recipeImageUrl } from '../../../lib/recipeImageServer'
 import ShoppingListItem from '../../../models/ShoppingListItem'
 import IngredientConversion from '../../../models/IngredientConversion'
@@ -137,6 +138,16 @@ export default async function handler(req, res) {
         if (req.body.sourceNotes !== undefined) updateData.sourceNotes = req.body.sourceNotes;
         if (req.body.dishListRefs !== undefined) updateData.dishListRefs = sanitizeDishListRefs(req.body.dishListRefs);
         if (req.body.location !== undefined) updateData.location = sanitizeRecipeLocation(req.body.location);
+        // Folder is an optional tag: null/'' clears it (unfiled at the DB
+        // level), a valid owned folder id sets it. Routes never depend on it.
+        if (req.body.folderId !== undefined) {
+          if (req.body.folderId === null || req.body.folderId === '') {
+            await Recipe.collection.updateOne({ _id: new mongoose.Types.ObjectId(recipe_id) }, { $unset: { folderId: '' } });
+          } else if (mongoose.Types.ObjectId.isValid(req.body.folderId)) {
+            const folder = await RecipeFolder.findOne({ _id: req.body.folderId, owner_email: userData.email }).select('_id').lean();
+            if (folder) updateData.folderId = folder._id;
+          }
+        }
         // carbSide comes from the editor as the user-facing subset; the
         // analysis portion is server-owned and only written by the
         // analyze endpoint / bulk op. Handled after the main update since
@@ -177,7 +188,7 @@ export default async function handler(req, res) {
           }
         }
 
-        if (Object.keys(updateData).length === 0 && req.body.carbSide === undefined && req.body.image === undefined) {
+        if (Object.keys(updateData).length === 0 && req.body.carbSide === undefined && req.body.image === undefined && req.body.folderId === undefined) {
           return res.status(400).json({ res: "No data provided to update" })
         }
 

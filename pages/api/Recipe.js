@@ -1,6 +1,8 @@
+import mongoose from 'mongoose'
 import dbConnect from '../../lib/dbConnect'
 import User from '../../models/User'
 import Recipe from '../../models/Recipe'
+import RecipeFolder from '../../models/RecipeFolder'
 import { saveRecipeImages, deleteRecipeImages, recipeImageUrl } from '../../lib/recipeImageServer'
 import { verifyToken, requireFeature } from "../../lib/auth.ts";
 import { logAPI } from '../../lib/logger.ts';
@@ -52,6 +54,7 @@ export default async function handler(req, res) {
           sourceUrl: req.body.sourceUrl,
           sourceNotes: req.body.sourceNotes,
           dishListRefs: sanitizeDishListRefs(req.body.dishListRefs),
+          folderId: await resolveFolderId(req.body.folderId, userData.email),
           location: sanitizeRecipeLocation(req.body.location),
           carbSide: sanitizeCarbSideInput(req.body.carbSide)
         });
@@ -80,6 +83,14 @@ export default async function handler(req, res) {
   } catch (error) {
     return res.status(500).json({ success: false, message: "Internal Server Error: " + error.message });
   }
+}
+
+/** Resolves a client-supplied folder id to one the user actually owns.
+ *  Anything missing/invalid/foreign is ignored (recipe is left unfiled). */
+async function resolveFolderId(folderId, ownerEmail) {
+  if (!folderId || !mongoose.Types.ObjectId.isValid(folderId)) return undefined
+  const folder = await RecipeFolder.findOne({ _id: folderId, owner_email: ownerEmail }).select('_id').lean()
+  return folder ? folder._id : undefined
 }
 
 /** Normalises the client-supplied carbSide block on create. Analysis happens

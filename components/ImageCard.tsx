@@ -1,7 +1,7 @@
 import React from 'react'
 import { useRouter } from 'next/router'
 import { Button } from './ui/button'
-import { Flame, DollarSign, Clock, Utensils, Trash2, Eye, EyeOff } from 'lucide-react'
+import { Flame, DollarSign, Clock, Utensils, Trash2, Eye, EyeOff, Check } from 'lucide-react'
 import StarRating from './StarRating'
 import { getColorForName } from '../lib/colors'
 
@@ -20,6 +20,7 @@ export interface Recipe {
     timesCooked?: number
     rating?: number
     hidden?: boolean
+    folderId?: string
     counts?: { total: number; bought: number; unbought: number }
     instructions?: Array<{ time?: number }>
     prepWork?: Array<{ timeEstimate?: number; optional?: boolean }>
@@ -31,12 +32,16 @@ interface ImageCardProps {
     onDelete?: (id: string) => void
     onRedirect?: (path: string) => void
     cardHeight?: string
-    bulkAction?: 'delete' | 'hide' | null
+    bulkAction?: 'delete' | 'hide' | 'move' | null
     onToggleHidden?: (recipe: Recipe) => void
     extraTags?: Array<{ type: 'price' | 'genre' | 'mealType', value: string }>
     /** Compact cards show the name in the bottom strip only; the big
         cursive watermark would just double it up on short cards. */
     hidePlaceholderName?: boolean
+    /** Folder move mode: clicking the card toggles selection instead of navigating. */
+    selectable?: boolean
+    selected?: boolean
+    onToggleSelected?: (recipe: Recipe) => void
 }
 
 const timeConfig: Record<'short' | 'medium' | 'long', { label: string; icon: React.ReactNode; color: string }> = {
@@ -51,7 +56,7 @@ const priceConfig: Record<'cheap' | 'medium' | 'expensive', { label: string; col
     expensive: { label: '$$$', color: 'text-rose-400 bg-rose-400/10' }
 }
 
-export default function ImageCard({ recipe, allowDelete, onDelete, onRedirect, cardHeight = '11rem', bulkAction, onToggleHidden, extraTags = [], hidePlaceholderName }: ImageCardProps) {
+export default function ImageCard({ recipe, allowDelete, onDelete, onRedirect, cardHeight = '11rem', bulkAction, onToggleHidden, extraTags = [], hidePlaceholderName, selectable, selected, onToggleSelected }: ImageCardProps) {
     const router = useRouter()
     const currentPath = router.pathname
 
@@ -91,10 +96,20 @@ export default function ImageCard({ recipe, allowDelete, onDelete, onRedirect, c
 
     return (
         <div 
-            className="group relative flex flex-col bg-secondary/30 backdrop-blur-md rounded-2xl overflow-hidden transition-colors duration-300 hover:bg-secondary/40 hover:shadow-2xl hover:shadow-accent/5 cursor-pointer"
+            className={`group relative flex flex-col bg-secondary/30 backdrop-blur-md rounded-2xl overflow-hidden transition-all duration-300 hover:bg-secondary/40 hover:shadow-2xl hover:shadow-accent/5 cursor-pointer ${selected ? 'ring-2 ring-terracotta ring-offset-2 ring-offset-background' : ''}`}
             style={{ height: cardHeight }}
-            onClick={() => handleRedirect(`${currentPath}/${recipe._id}`)}
+            onClick={() => {
+                if (selectable && onToggleSelected) {
+                    onToggleSelected(recipe)
+                    return
+                }
+                handleRedirect(`${currentPath}/${recipe._id}`)
+            }}
         >
+            {/* Selection mode shade */}
+            {selectable && (
+                <div className={`absolute inset-0 z-30 transition-colors pointer-events-none ${selected ? 'bg-terracotta/20' : 'bg-black/0 group-hover:bg-black/10'}`} />
+            )}
             {/* Background Image / Placeholder */}
             <div className="absolute inset-0 w-full h-full overflow-hidden">
                 {imageUrl ? (
@@ -129,6 +144,11 @@ export default function ImageCard({ recipe, allowDelete, onDelete, onRedirect, c
             {/* Top Actions/Badges */}
             <div className="absolute top-2 left-2 right-2 flex justify-between items-start z-20">
                 <div className="flex flex-col gap-1 items-start">
+                    {selectable && (
+                        <div className={`flex h-6 w-6 items-center justify-center rounded-full border-2 shadow-lg transition-colors ${selected ? 'bg-terracotta border-terracotta text-primary-foreground' : 'bg-black/40 border-white/80 text-transparent'}`}>
+                            <Check size={13} strokeWidth={3} />
+                        </div>
+                    )}
                     {recipe.hidden && (
                         <div className="px-2 py-1 rounded-lg bg-butter/80 backdrop-blur-md text-[9px] font-bold text-primary-foreground uppercase tracking-wider border border-border flex items-center gap-1">
                             <EyeOff size={9} /> Hidden
