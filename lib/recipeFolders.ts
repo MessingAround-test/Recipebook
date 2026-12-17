@@ -11,6 +11,8 @@ export interface FolderLike {
     _id: string
     name: string
     parentId?: string | null
+    hasImage?: boolean
+    imageVersion?: number
 }
 
 export interface FolderRecipeLike {

@@ -1,5 +1,6 @@
 import Head from 'next/head'
-import { useEffect, useState, Fragment } from 'react'
+import { useEffect, useState, useRef, Fragment } from 'react'
+import type { ChangeEvent } from 'react'
 import Router, { useRouter } from 'next/router'
 import { Layout } from '../../components/Layout'
 import ImageCard, { Recipe } from '../../components/ImageCard'
@@ -21,7 +22,9 @@ import {
     FolderInput,
     FolderPlus,
     ArrowLeft,
-    ChevronRight
+    ChevronRight,
+    Camera,
+    Loader2
 } from 'lucide-react'
 import { FilterSheet } from '../../components/recipes/FilterSheet'
 import { FolderCard } from '../../components/recipes/FolderCard'
@@ -36,6 +39,7 @@ import {
     validFolderMoveTargets
 } from '../../lib/recipeFolders'
 import pageShell from '../../styles/PageShell.module.css'
+import { fileToCompressedBase64 } from '../../lib/recipeImage'
 
 interface UserData {
     _id: string
@@ -60,6 +64,8 @@ export default function Recipes() {
     const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([])
     const [moveTarget, setMoveTarget] = useState<string>('')
     const [moving, setMoving] = useState(false)
+    const [folderImageUploading, setFolderImageUploading] = useState(false)
+    const folderImageInputRef = useRef<HTMLInputElement | null>(null)
     const [filterTime, setFilterTime] = useState<string[]>([])
     const [filterPrice, setFilterPrice] = useState<string[]>([])
     const [filterGenre, setFilterGenre] = useState<string[]>([])
@@ -194,8 +200,11 @@ export default function Recipes() {
         })
     })
 
-    // Cards for the current view: top-level folders, or the open folder's children.
+    // Cards for the current view: top-level folders, or the open folder's
+    // children. While searching, only folders whose name matches are shown.
+    const folderSearch = searchTerm.trim().toLowerCase()
     const visibleFolders = foldersForView(folders, activeFolderId)
+        .filter(f => !folderSearch || f.name.toLowerCase().includes(folderSearch))
         .slice()
         .sort((a, b) =>
             (folderCounts[String(b._id)] || 0) - (folderCounts[String(a._id)] || 0) || a.name.localeCompare(b.name))
@@ -247,6 +256,39 @@ export default function Recipes() {
             clearSelections()
         } catch (e: any) {
             alert(e?.message || 'Could not delete folder')
+        }
+    }
+
+    const handleFolderImageSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (!file || !activeFolder) return
+        setFolderImageUploading(true)
+        const token = localStorage.getItem('Token')
+        try {
+            const base64 = await fileToCompressedBase64(file)
+            const res = await fetch('/api/RecipeFolders/' + activeFolder._id, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'edgetoken': token || ''
+                },
+                body: JSON.stringify({ image: base64 })
+            })
+            const data = await res.json()
+            if (data.success === false) {
+                alert(data.message || 'Could not set the folder picture')
+                return
+            }
+            if (data.data) {
+                setFolders(prev => prev.map(f => String(f._id) === String(activeFolder._id)
+                    ? { ...f, hasImage: data.data.hasImage, imageVersion: data.data.imageVersion }
+                    : f))
+            }
+        } catch (err: any) {
+            alert(err?.message || 'Could not set the folder picture')
+        } finally {
+            setFolderImageUploading(false)
         }
     }
 
@@ -507,7 +549,25 @@ export default function Recipes() {
                             </Fragment>
                         ))}
                         <ChevronRight size={12} className="shrink-0 text-muted-foreground" />
-                        <span className="shrink-0 rounded-lg px-2 py-1 font-bold text-foreground">{activeFolder.name}</span>
+                        <button
+                            type="button"
+                            onClick={() => folderImageInputRef.current?.click()}
+                            disabled={folderImageUploading}
+                            title="Set folder picture"
+                            className="group/current flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 font-bold text-foreground transition-colors hover:bg-secondary disabled:opacity-60"
+                        >
+                            {activeFolder.name}
+                            {folderImageUploading
+                                ? <Loader2 size={12} className="animate-spin text-muted-foreground" />
+                                : <Camera size={12} className="text-muted-foreground transition-colors group-hover/current:text-terracotta" />}
+                        </button>
+                        <input
+                            ref={folderImageInputRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={handleFolderImageSelected}
+                        />
                     </div>
                 )}
 
@@ -661,6 +721,7 @@ export default function Recipes() {
                                     name={folder.name}
                                     count={folderCounts[String(folder._id)] || 0}
                                     previews={folderPreviews[String(folder._id)] || []}
+                                    image={folder.hasImage ? `/api/RecipeFolders/${folder._id}/image?q=thumb&v=${folder.imageVersion ?? 0}` : undefined}
                                     active={activeFolderId === folder._id}
                                     deleteMode={bulkAction === 'delete'}
                                     selectable={bulkAction === 'move'}

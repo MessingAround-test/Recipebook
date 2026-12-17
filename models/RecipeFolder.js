@@ -9,7 +9,10 @@ const RecipeFolderSchema = new mongoose.Schema(
         owner_email: { type: String, required: true, index: true },
         // Nested folders: null/missing = top level. Max depth is enforced in
         // the API (5 levels, top-level counts as level 1).
-        parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'RecipeFolder', default: null, index: true }
+        parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'RecipeFolder', default: null, index: true },
+        // Optional custom cover image (bytes live in RecipeFolderImage).
+        hasImage: { type: Boolean, default: false },
+        imageVersion: { type: Number, default: 0 }
     },
     { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } }
 )

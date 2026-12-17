@@ -3,8 +3,13 @@ import { verifyToken, requireFeature } from '../../../lib/auth'
 import { logAPI } from '../../../lib/logger'
 import dbConnect from '../../../lib/dbConnect'
 import RecipeFolder from '../../../models/RecipeFolder'
+import RecipeFolderImage from '../../../models/RecipeFolderImage'
 import Recipe from '../../../models/Recipe'
 import User from '../../../models/User'
+import { saveFolderImage, deleteFolderImage } from '../../../lib/recipeFolderImageServer'
+
+// Folder cover uploads ride in the JSON body; allow room for base64 photos.
+export const config = { api: { bodyParser: { sizeLimit: '10mb' } } }
 
 export default async function handler(req, res) {
     logAPI(req)
@@ -30,13 +35,33 @@ export default async function handler(req, res) {
         }
 
         if (req.method === 'PUT') {
-            const name = typeof req.body?.name === 'string' ? req.body.name.trim() : ''
-            if (!name) {
-                return res.status(400).json({ success: false, message: 'A folder name is required' })
+            const hasName = req.body?.name !== undefined
+            const hasImage = typeof req.body?.image === 'string' && req.body.image.trim() !== ''
+            const wantsRemoveImage = req.body?.removeImage === true
+            if (!hasName && !hasImage && !wantsRemoveImage) {
+                return res.status(400).json({ success: false, message: 'No data provided to update' })
             }
-            folder.name = name
-            await folder.save()
-            return res.status(200).json({ success: true, data: folder })
+
+            if (hasName) {
+                const name = String(req.body.name).trim()
+                if (!name) {
+                    return res.status(400).json({ success: false, message: 'A folder name is required' })
+                }
+                folder.name = name
+                await folder.save()
+            }
+
+            if (hasImage) {
+                const saved = await saveFolderImage(String(folder._id), req.body.image)
+                if (!saved.ok) {
+                    return res.status(400).json({ success: false, message: 'Could not process that image' })
+                }
+            } else if (wantsRemoveImage) {
+                await deleteFolderImage(String(folder._id))
+            }
+
+            const fresh = await RecipeFolder.findById(folder._id).lean()
+            return res.status(200).json({ success: true, data: fresh })
         }
 
         if (req.method === 'DELETE') {
@@ -54,6 +79,7 @@ export default async function handler(req, res) {
                 { $set: { parentId } }
             )
 
+            await RecipeFolderImage.deleteMany({ folderId: folder._id }).catch(() => { })
             await RecipeFolder.deleteOne({ _id: folder._id, owner_email: user.email })
             return res.status(200).json({
                 success: true,

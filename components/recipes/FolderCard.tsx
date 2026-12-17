@@ -5,6 +5,8 @@ export interface RecipeFolder {
     _id: string
     name: string
     parentId?: string | null
+    hasImage?: boolean
+    imageVersion?: number
 }
 
 export interface FolderPreview {
@@ -16,6 +18,8 @@ interface FolderCardProps {
     name: string
     count: number
     previews: FolderPreview[]
+    /** Custom folder cover image, shown instead of the recipe stack. */
+    image?: string
     active?: boolean
     /** Bulk-delete mode: show a delete control on the folder. */
     deleteMode?: boolean
@@ -64,7 +68,7 @@ function RecipeStack({ previews }: { previews: FolderPreview[] }) {
 }
 
 // Same footprint as a recipe ImageCard, but drawn as a stack of its recipes.
-export function FolderCard({ name, count, previews, active, deleteMode, selectable, selected, onSelect, onDelete, onToggleSelected }: FolderCardProps) {
+export function FolderCard({ name, count, previews, image, active, deleteMode, selectable, selected, onSelect, onDelete, onToggleSelected }: FolderCardProps) {
     return (
         <div
             role="button"
@@ -89,7 +93,11 @@ export function FolderCard({ name, count, previews, active, deleteMode, selectab
             {/* Warm folder wash */}
             <div className="absolute inset-0 bg-gradient-to-br from-butter/20 via-secondary/25 to-black/25" />
 
-            <RecipeStack previews={previews} />
+            {image ? (
+                <img src={image} alt={name} className="absolute inset-0 h-full w-full object-cover" />
+            ) : (
+                <RecipeStack previews={previews} />
+            )}
 
             {/* Selection mode shade + check */}
             {selectable && (
